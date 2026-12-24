@@ -38,7 +38,8 @@ jobs:
           }
 
           changed_skills() {
-            printf '%s\n' "$1" |
+            local changed_files_input=$1
+            printf '%s\n' "$changed_files_input" |
               sed -n 's|^skills/\([^/]*\)/.*|\1|p' |
               sort -u |
               while IFS= read -r skill; do
@@ -126,9 +127,16 @@ jobs:
         run: |
           set -euo pipefail
           case "$SKILL_NAME" in
-            ''|*[!A-Za-z0-9_-]*)
+            '')
+              echo 'Invalid empty skill name' >&2
+              exit 1
+              ;;
+            *[!A-Za-z0-9_-]*)
               echo "Invalid skill name: $SKILL_NAME" >&2
               exit 1
               ;;
+            *)
+              ;;
           esac
-          npx --yes skills add ThePlenkov/skills --skill "$SKILL_NAME" -y
+          npm install --ignore-scripts --no-save --yes 'skills@1.12.2'
+          ./node_modules/.bin/skills add ThePlenkov/skills --skill "$SKILL_NAME" -y
