@@ -93,6 +93,43 @@ jobs:
           artifact-name: ''
           skillspector-version: b7241089d7ec15d8b30df980dacbb428214732b9
 
+      - name: Verify aggregate risk gate
+        if: steps.targets.outputs.present == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          report_path = Path('skillspector-results/results.json')
+          if not report_path.exists():
+              print('SkillSpector JSON report is missing', file=sys.stderr)
+              sys.exit(1)
+
+          data = json.loads(report_path.read_text(encoding='utf-8'))
+          failures = []
+          for report in data.get('reports', []):
+              if not isinstance(report, dict):
+                  continue
+              risk = report.get('risk_assessment')
+              if not isinstance(risk, dict):
+                  continue
+              severity = str(risk.get('severity') or '').upper()
+              if severity in {'HIGH', 'CRITICAL'}:
+                  skill = report.get('skill') if isinstance(report.get('skill'), dict) else {}
+                  failures.append(f"{skill.get('name', 'unknown')}: {severity}")
+
+          if failures:
+              print('Aggregate SkillSpector risk gate failed:', file=sys.stderr)
+              for failure in failures:
+                  print(f'  - {failure}', file=sys.stderr)
+              sys.exit(1)
+
+          print('Aggregate SkillSpector risk gate passed')
+          PY
+
       - name: Upload SARIF to code scanning
         if: ${{ always() && steps.targets.outputs.present == 'true' && hashFiles('skillspector-results/results.sarif') != '' }}
         uses: github/codeql-action/upload-sarif@v3
