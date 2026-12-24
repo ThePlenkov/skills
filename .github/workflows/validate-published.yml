@@ -1,0 +1,204 @@
+name: Validate published skills
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'skills/**'
+      - '.github/actions/skillspector-scan/**'
+      - '.github/workflows/validate-published.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  detect-changed:
+    runs-on: ubuntu-latest
+    outputs:
+      skills: ${{ steps.detect.outputs.skills }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: detect
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+
+          all_skills() {
+            find skills -mindepth 2 -maxdepth 2 -name SKILL.md -printf '%h\n' |
+              sed 's|^skills/||' |
+              sort -u |
+              jq -R . |
+              jq -sc .
+          }
+
+          changed_skills() {
+            local changed_files_input=$1
+            printf '%s\n' "$changed_files_input" |
+              sed -n 's|^skills/\([^/]*\)/.*|\1|p' |
+              sort -u |
+              while IFS= read -r skill; do
+                if [ -f "skills/$skill/SKILL.md" ]; then
+                  printf '%s\n' "$skill"
+                fi
+              done |
+              jq -R . |
+              jq -sc .
+          }
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] || [ -z "$BEFORE_SHA" ] || [ "$BEFORE_SHA" = "0000000000000000000000000000000000000000" ]; then
+            skills=$(all_skills)
+          elif changed_files=$(git diff --name-only "$BEFORE_SHA" HEAD -- 'skills/' 2>/dev/null); then
+            skills=$(changed_skills "$changed_files")
+          else
+            # A force-push can leave github.event.before outside the rewritten history.
+            skills=$(all_skills)
+          fi
+
+          echo "skills=$skills" >> "$GITHUB_OUTPUT"
+          echo "Changed skills: $skills"
+
+  scan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - id: targets
+        shell: bash
+        run: |
+          set -euo pipefail
+          if find skills -mindepth 2 -maxdepth 2 -name SKILL.md -print -quit | grep -q .; then
+            echo 'present=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'present=false' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Scan skills with SkillSpector
+        if: steps.targets.outputs.present == 'true'
+        uses: ./.github/actions/skillspector-scan
+        with:
+          path: ./skills
+          fail-on: high
+          upload-sarif: false
+          artifact-name: ''
+          skillspector-version: b7241089d7ec15d8b30df980dacbb428214732b9
+
+      - name: Verify aggregate risk gate
+        if: steps.targets.outputs.present == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          report_path = Path('skillspector-results/results.json')
+          if not report_path.exists():
+              print('SkillSpector JSON report is missing', file=sys.stderr)
+              sys.exit(1)
+
+          data = json.loads(report_path.read_text(encoding='utf-8'))
+          reports = data.get('reports')
+          scanned_count = data.get('scanned_count')
+          expected_count = sum(1 for _ in Path('skills').rglob('SKILL.md'))
+          structural_errors = []
+          if not isinstance(scanned_count, int) or scanned_count < 1:
+              structural_errors.append(f'invalid scanned_count: {scanned_count!r}')
+          elif scanned_count != expected_count:
+              structural_errors.append(f'scanned_count {scanned_count} != expected SKILL.md count {expected_count}')
+          if not isinstance(reports, list) or not reports:
+              structural_errors.append('missing or empty reports array')
+              reports = []
+          elif isinstance(scanned_count, int) and len(reports) != scanned_count:
+              structural_errors.append(f'reports length {len(reports)} != scanned_count {scanned_count}')
+
+          failures = []
+          for index, report in enumerate(reports):
+              if not isinstance(report, dict):
+                  structural_errors.append(f'report {index} is not an object')
+                  continue
+              risk = report.get('risk_assessment')
+              if not isinstance(risk, dict):
+                  structural_errors.append(f'report {index} has no risk_assessment object')
+                  continue
+              severity = str(risk.get('severity') or '').upper()
+              if severity not in {'NONE', 'LOW', 'MEDIUM', 'HIGH', 'CRITICAL'}:
+                  structural_errors.append(f'report {index} has unparseable severity {severity!r}')
+                  continue
+              if severity in {'HIGH', 'CRITICAL'}:
+                  skill = report.get('skill') if isinstance(report.get('skill'), dict) else {}
+                  failures.append(f"{skill.get('name', 'unknown')}: {severity}")
+
+          if structural_errors:
+              print('Aggregate SkillSpector risk gate could not evaluate the scan:', file=sys.stderr)
+              for error in structural_errors:
+                  print(f'  - {error}', file=sys.stderr)
+              sys.exit(1)
+
+          if failures:
+              print('Aggregate SkillSpector risk gate failed:', file=sys.stderr)
+              for failure in failures:
+                  print(f'  - {failure}', file=sys.stderr)
+              sys.exit(1)
+
+          print('Aggregate SkillSpector risk gate passed')
+          PY
+
+      - name: Upload SARIF to code scanning
+        if: ${{ always() && steps.targets.outputs.present == 'true' && hashFiles('skillspector-results/results.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: skillspector-results/results.sarif
+          category: skillspector
+
+      - name: Upload scan reports
+        if: ${{ always() && steps.targets.outputs.present == 'true' && hashFiles('skillspector-results/results.json') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: skillspector-reports
+          path: skillspector-results/
+          if-no-files-found: ignore
+
+  reindex:
+    needs: [detect-changed, scan]
+    if: needs.detect-changed.outputs.skills != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        skill: ${{ fromJSON(needs.detect-changed.outputs.skills) }}
+      fail-fast: false
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Trigger skills.sh re-index
+        working-directory: ${{ runner.temp }}
+        env:
+          SKILL_NAME: ${{ matrix.skill }}
+        run: |
+          set -euo pipefail
+          case "$SKILL_NAME" in
+            '')
+              echo 'Invalid empty skill name' >&2
+              exit 1
+              ;;
+            *[!A-Za-z0-9_-]*)
+              echo "Invalid skill name: $SKILL_NAME" >&2
+              exit 1
+              ;;
+            *)
+              ;;
+          esac
+          npm install --ignore-scripts --no-save --yes 'skills@1.12.2'
+          ./node_modules/.bin/skills add ThePlenkov/skills --skill "$SKILL_NAME" -y
