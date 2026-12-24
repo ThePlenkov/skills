@@ -91,7 +91,7 @@ jobs:
           fail-on: high
           upload-sarif: false
           artifact-name: ''
-          skillspector-version: v2.11.0
+          skillspector-version: b7241089d7ec15d8b30df980dacbb428214732b9
 
       - name: Upload SARIF to code scanning
         if: ${{ always() && steps.targets.outputs.present == 'true' && hashFiles('skillspector-results/results.sarif') != '' }}
