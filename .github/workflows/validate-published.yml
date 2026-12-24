@@ -109,17 +109,42 @@ jobs:
               sys.exit(1)
 
           data = json.loads(report_path.read_text(encoding='utf-8'))
+          reports = data.get('reports')
+          scanned_count = data.get('scanned_count')
+          expected_count = sum(1 for _ in Path('skills').rglob('SKILL.md'))
+          structural_errors = []
+          if not isinstance(scanned_count, int) or scanned_count < 1:
+              structural_errors.append(f'invalid scanned_count: {scanned_count!r}')
+          elif scanned_count != expected_count:
+              structural_errors.append(f'scanned_count {scanned_count} != expected SKILL.md count {expected_count}')
+          if not isinstance(reports, list) or not reports:
+              structural_errors.append('missing or empty reports array')
+              reports = []
+          elif isinstance(scanned_count, int) and len(reports) != scanned_count:
+              structural_errors.append(f'reports length {len(reports)} != scanned_count {scanned_count}')
+
           failures = []
-          for report in data.get('reports', []):
+          for index, report in enumerate(reports):
               if not isinstance(report, dict):
+                  structural_errors.append(f'report {index} is not an object')
                   continue
               risk = report.get('risk_assessment')
               if not isinstance(risk, dict):
+                  structural_errors.append(f'report {index} has no risk_assessment object')
                   continue
               severity = str(risk.get('severity') or '').upper()
+              if severity not in {'NONE', 'LOW', 'MEDIUM', 'HIGH', 'CRITICAL'}:
+                  structural_errors.append(f'report {index} has unparseable severity {severity!r}')
+                  continue
               if severity in {'HIGH', 'CRITICAL'}:
                   skill = report.get('skill') if isinstance(report.get('skill'), dict) else {}
                   failures.append(f"{skill.get('name', 'unknown')}: {severity}")
+
+          if structural_errors:
+              print('Aggregate SkillSpector risk gate could not evaluate the scan:', file=sys.stderr)
+              for error in structural_errors:
+                  print(f'  - {error}', file=sys.stderr)
+              sys.exit(1)
 
           if failures:
               print('Aggregate SkillSpector risk gate failed:', file=sys.stderr)
