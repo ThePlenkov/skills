@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - 'skills/**'
+      - '.github/actions/skillspector-scan/**'
+      - '.github/workflows/validate-published.yml'
   workflow_dispatch:
 
 permissions:
