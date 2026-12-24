@@ -9,7 +9,6 @@ on:
 
 permissions:
   contents: read
-  security-events: write
 
 jobs:
   detect-changed:
@@ -19,35 +18,95 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: 0
+          persist-credentials: false
       - id: detect
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            skills=$(find skills -maxdepth 2 -name SKILL.md -printf '%h\n' | sed 's|skills/||' | sort | jq -R . | jq -s .)
+          set -euo pipefail
+
+          all_skills() {
+            find skills -mindepth 2 -maxdepth 2 -name SKILL.md -printf '%h\n' |
+              sed 's|^skills/||' |
+              sort -u |
+              jq -R . |
+              jq -sc .
+          }
+
+          changed_skills() {
+            printf '%s\n' "$1" |
+              sed -n 's|^skills/\([^/]*\)/.*|\1|p' |
+              sort -u |
+              while IFS= read -r skill; do
+                if [ -f "skills/$skill/SKILL.md" ]; then
+                  printf '%s\n' "$skill"
+                fi
+              done |
+              jq -R . |
+              jq -sc .
+          }
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] || [ -z "$BEFORE_SHA" ] || [ "$BEFORE_SHA" = "0000000000000000000000000000000000000000" ]; then
+            skills=$(all_skills)
+          elif changed_files=$(git diff --name-only "$BEFORE_SHA" HEAD -- 'skills/' 2>/dev/null); then
+            skills=$(changed_skills "$changed_files")
           else
-            changed_files=$(git diff --name-only HEAD~1 HEAD -- 'skills/')
-            skills=$(echo "$changed_files" | sed -n 's|^skills/\([^/]*\)/.*|\1|p' | sort -u | jq -R . | jq -s .)
+            # A force-push can leave github.event.before outside the rewritten history.
+            skills=$(all_skills)
           fi
+
           echo "skills=$skills" >> "$GITHUB_OUTPUT"
           echo "Changed skills: $skills"
 
   scan:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          persist-credentials: false
+
+      - id: targets
+        shell: bash
+        run: |
+          set -euo pipefail
+          if find skills -mindepth 2 -maxdepth 2 -name SKILL.md -print -quit | grep -q .; then
+            echo 'present=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'present=false' >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Scan skills with SkillSpector
+        if: steps.targets.outputs.present == 'true'
         uses: ./.github/actions/skillspector-scan
         with:
           path: ./skills
           fail-on: high
-          upload-sarif: true
+          upload-sarif: false
+          artifact-name: ''
           skillspector-version: v2.11.0
 
+      - name: Upload SARIF to code scanning
+        if: ${{ always() && steps.targets.outputs.present == 'true' && hashFiles('skillspector-results/results.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: skillspector-results/results.sarif
+          category: skillspector
+
+      - name: Upload scan reports
+        if: ${{ always() && steps.targets.outputs.present == 'true' && hashFiles('skillspector-results/results.json') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: skillspector-reports
+          path: skillspector-results/
+          if-no-files-found: ignore
+
   reindex:
-    needs: detect-changed
+    needs: [detect-changed, scan]
     if: needs.detect-changed.outputs.skills != '[]'
     runs-on: ubuntu-latest
     strategy:
@@ -60,4 +119,14 @@ jobs:
           node-version: 22
       - name: Trigger skills.sh re-index
         working-directory: ${{ runner.temp }}
-        run: npx --yes skills add ThePlenkov/skills --skill ${{ matrix.skill }} -y
+        env:
+          SKILL_NAME: ${{ matrix.skill }}
+        run: |
+          set -euo pipefail
+          case "$SKILL_NAME" in
+            ''|*[!A-Za-z0-9_-]*)
+              echo "Invalid skill name: $SKILL_NAME" >&2
+              exit 1
+              ;;
+          esac
+          npx --yes skills add ThePlenkov/skills --skill "$SKILL_NAME" -y

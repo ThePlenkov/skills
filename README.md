@@ -12,20 +12,20 @@ npx skills add ThePlenkov/skills --skill <name>
 
 ![skills.sh](https://img.shields.io/badge/distributed%20via-skills.sh-3178c6)
 ![public skills](https://img.shields.io/badge/public%20skills-2-brightgreen)
-![total size](https://img.shields.io/badge/total%20size-23.7%20KB-blue)
+![total size](https://img.shields.io/badge/total%20size-28.7%20KB-blue)
 
 ## Stats
 
 - **Public skills:** 2
-- **Total SKILL.md size:** 23.7 KB
-- **Total SKILL.md lines:** 470
+- **Total SKILL.md size:** 28.7 KB
+- **Total SKILL.md lines:** 535
 - **Total skill edges:** 8
 
 ## Skills
 
 | Skill | Category | Description | Size | Lines | Stack | Deps |
 | --- | --- | --- | --- | --- | --- | --- |
-| [act](skills/act/SKILL.md) | code-review/act | Use when the user invokes /act on a PR/MR, /act with no argu… | 15.6 KB | 311 | skills-sh | 3 |
+| [act](skills/act/SKILL.md) | code-review/act | Use when the user invokes /act on a PR/MR, /act with no argu… | 20.5 KB | 376 | skills-sh | 3 |
 | [drill](skills/drill/SKILL.md) | safety/drill | Scoped descent primitive for agent systems. Creates isolated… | 8.2 KB | 159 | skills-sh | 5 |
 
 ---
